@@ -3,7 +3,8 @@ from mcp.server.fastmcp import FastMCP
 import logging
 import subprocess
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
+import re
 
 # 配置日志
 logging.basicConfig(
@@ -158,6 +159,287 @@ def run_applescript(script):
         raise Exception(f"AppleScript 执行失败: {stderr}")
     
     return stdout
+
+# 日期范围解析函数
+def parse_date_range(date_range: str):
+    """
+    解析日期范围字符串，返回开始和结束日期
+    
+    参数:
+        date_range: 日期范围字符串，如"今天"、"明天"、"本周"等
+    
+    返回:
+        (start_date, end_date): 开始和结束日期的元组，格式为"YYYY-MM-DD"
+    """
+    today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    
+    # 默认为今天
+    start_date = today
+    end_date = today + timedelta(days=1)  # 今天结束（明天开始）
+    
+    # 处理特定日期范围
+    if "今天" in date_range or "今日" in date_range:
+        # 保持默认值
+        pass
+    elif "明天" in date_range or "明日" in date_range:
+        start_date = today + timedelta(days=1)
+        end_date = today + timedelta(days=2)
+    elif "后天" in date_range:
+        start_date = today + timedelta(days=2)
+        end_date = today + timedelta(days=3)
+    elif "本周" in date_range or "这周" in date_range:
+        # 计算本周的开始（周一）和结束（下周一）
+        weekday = today.weekday()  # 0=周一, 6=周日
+        start_date = today - timedelta(days=weekday)  # 本周一
+        end_date = start_date + timedelta(days=7)  # 下周一
+    elif "下周" in date_range or "下星期" in date_range:
+        # 计算下周的开始（下周一）和结束（下下周一）
+        weekday = today.weekday()
+        start_date = today - timedelta(days=weekday) + timedelta(days=7)  # 下周一
+        end_date = start_date + timedelta(days=7)  # 下下周一
+    elif "本月" in date_range or "这个月" in date_range:
+        # 本月第一天到下个月第一天
+        start_date = today.replace(day=1)
+        if today.month == 12:
+            end_date = today.replace(year=today.year+1, month=1, day=1)
+        else:
+            end_date = today.replace(month=today.month+1, day=1)
+    elif "下个月" in date_range:
+        # 下个月第一天到下下个月第一天
+        if today.month == 12:
+            start_date = today.replace(year=today.year+1, month=1, day=1)
+            end_date = today.replace(year=today.year+1, month=2, day=1)
+        elif today.month == 11:
+            start_date = today.replace(month=12, day=1)
+            end_date = today.replace(year=today.year+1, month=1, day=1)
+        else:
+            start_date = today.replace(month=today.month+1, day=1)
+            end_date = today.replace(month=today.month+2, day=1)
+    else:
+        # 尝试解析具体日期
+        try:
+            # 尝试匹配年月日格式，如"2025年5月20日"
+            pattern = r'(\d{4})\s*\u5e74\s*(\d{1,2})\s*\u6708\s*(\d{1,2})\s*\u65e5'
+            match = re.search(pattern, date_range)
+            if match:
+                year, month, day = map(int, match.groups())
+                start_date = datetime(year, month, day)
+                end_date = start_date + timedelta(days=1)
+            else:
+                # 尝试匹配月日格式，如"5月20日"
+                pattern = r'(\d{1,2})\s*\u6708\s*(\d{1,2})\s*\u65e5'
+                match = re.search(pattern, date_range)
+                if match:
+                    month, day = map(int, match.groups())
+                    year = today.year
+                    # 如果指定的月日已经过去，则假设是明年
+                    if (month < today.month) or (month == today.month and day < today.day):
+                        year += 1
+                    start_date = datetime(year, month, day)
+                    end_date = start_date + timedelta(days=1)
+                else:
+                    # 尝试匹配星期格式，如"周五"
+                    weekday_map = {
+                        '一': 0, '二': 1, '三': 2, '四': 3, 
+                        '五': 4, '六': 5, '日': 6, '天': 6
+                    }
+                    pattern = r'\u5468(\u4e00|\u4e8c|\u4e09|\u56db|\u4e94|\u516d|\u65e5|\u5929)'
+                    match = re.search(pattern, date_range)
+                    if match:
+                        target_weekday = weekday_map[match.group(1)]
+                        days_ahead = (target_weekday - today.weekday()) % 7
+                        if days_ahead == 0:
+                            days_ahead = 7  # 如果是今天的星期，则往前推一周
+                        start_date = today + timedelta(days=days_ahead)
+                        end_date = start_date + timedelta(days=1)
+        except (ValueError, AttributeError):
+            # 如果解析失败，使用默认值（今天）
+            logger.warning(f"无法解析日期范围: {date_range}，使用默认值（今天）")
+    
+    # 返回格式化的日期字符串
+    return (
+        start_date.strftime("%Y-%m-%d"),
+        end_date.strftime("%Y-%m-%d")
+    )
+
+# 创建查询提醒事项的 AppleScript
+def create_get_reminders_applescript(start_date, end_date):
+    """
+    创建用于查询提醒事项的 AppleScript 脚本
+    
+    参数:
+        start_date: 开始日期，格式为"YYYY-MM-DD"
+        end_date: 结束日期，格式为"YYYY-MM-DD"
+    
+    返回:
+        AppleScript 脚本字符串
+    """
+    # 解析日期字符串
+    start_date_obj = datetime.strptime(start_date, "%Y-%m-%d")
+    end_date_obj = datetime.strptime(end_date, "%Y-%m-%d")
+    
+    # 格式化为 AppleScript 可读的日期格式
+    start_date_str = start_date_obj.strftime("%Y-%m-%d")
+    end_date_str = end_date_obj.strftime("%Y-%m-%d")
+    
+    script = f'''
+    tell application "Reminders"
+        -- 设置开始日期
+        set theStartDate to date "{start_date_str} 00:00:00"
+        -- 设置结束日期
+        set theEndDate to date "{end_date_str} 23:59:59"
+        -- 初始化结果列表
+        set reminderList to {{}}  -- 在f-string中需要双花括号来转义
+        
+        -- 获取所有提醒事项并筛选
+        set allReminders to every reminder
+        repeat with aReminder in allReminders
+            set reminderDueDate to due date of aReminder
+            if reminderDueDate is not missing value then
+                if reminderDueDate is greater than or equal to theStartDate and reminderDueDate is less than or equal to theEndDate then
+                    set reminderName to name of aReminder
+                    set reminderBody to body of aReminder
+                    if reminderBody is missing value then
+                        set reminderBody to ""
+                    end if
+                    
+                    -- 格式化日期时间
+                    set reminderYear to year of reminderDueDate as integer
+                    set reminderMonth to month of reminderDueDate as integer
+                    set reminderDay to day of reminderDueDate as integer
+                    set reminderHour to hours of reminderDueDate as integer
+                    set reminderMinute to minutes of reminderDueDate as integer
+                    
+                    set reminderDateStr to reminderYear & "-" & reminderMonth & "-" & reminderDay
+                    set reminderTimeStr to reminderHour & ":" & reminderMinute
+                    
+                    set reminderInfo to reminderName & "|||" & reminderBody & "|||" & reminderDateStr & "|||" & reminderTimeStr
+                    set end of reminderList to reminderInfo
+                end if
+            end if
+        end repeat
+        
+        return reminderList
+    end tell
+    '''
+    
+    return script
+
+# 解析提醒事项结果
+def parse_reminders_result(result):
+    """
+    解析 AppleScript 返回的提醒事项结果
+    
+    参数:
+        result: AppleScript 返回的结果字符串
+    
+    返回:
+        提醒事项列表
+    """
+    reminders = []
+    
+    # 如果结果为空或只有空格，返回空列表
+    if not result or result.strip() == "{}":
+        return reminders
+    
+    # 处理 AppleScript 返回的列表格式
+    # 去除大括号和空格
+    result = result.strip().strip('{}')
+    
+    # 如果结果为空，返回空列表
+    if not result:
+        return reminders
+    
+    # 分割每个提醒事项
+    items = result.split(", ")
+    
+    for item in items:
+        # 去除引号
+        item = item.strip('"')
+        
+        # 按分隔符分割各个字段
+        parts = item.split("|||")
+        
+        if len(parts) >= 4:
+            title = parts[0]
+            notes = parts[1]
+            date_str = parts[2]
+            time_str = parts[3]
+            
+            # 添加到提醒事项列表
+            reminders.append({
+                "title": title,
+                "notes": notes,
+                "date": date_str,
+                "time": time_str
+            })
+    
+    return reminders
+
+@mcp.tool()
+def get_reminders(date_range: str = "今天") -> dict:
+    """
+    查询指定日期范围内的提醒事项
+    
+    参数:
+        date_range: 日期范围，如"今天"、"明天"、"本周"等
+    
+    返回:
+        包含提醒事项列表的字典
+    """
+    try:
+        logger.info(f"查询提醒事项，日期范围: {date_range}")
+        
+        # 解析日期范围
+        start_date, end_date = parse_date_range(date_range)
+        logger.info(f"解析后的日期范围: {start_date} 到 {end_date}")
+        
+        # 构建 AppleScript 命令
+        script = create_get_reminders_applescript(start_date, end_date)
+        
+        # 输出脚本以便调试
+        logger.info("生成的 AppleScript:")
+        logger.info("-----------------------------")
+        logger.info(script)
+        logger.info("-----------------------------")
+        
+        # 执行 AppleScript
+        logger.info("正在执行 AppleScript...")
+        result = run_applescript(script)
+        logger.info(f"AppleScript 执行结果: '{result.strip()}'")
+        
+        # 解析结果
+        reminders = parse_reminders_result(result)
+        logger.info(f"找到 {len(reminders)} 个提醒事项")
+        
+        # 输出提醒事项详情便于调试
+        if reminders:
+            logger.info("提醒事项详情:")
+            for i, reminder in enumerate(reminders):
+                logger.info(f"  {i+1}. 标题: {reminder['title']}, 日期: {reminder['date']} {reminder['time']}")
+        else:
+            logger.info("没有找到提醒事项")
+        
+        # 格式化日期范围描述
+        date_description = date_range
+        
+        return {
+            "success": True,
+            "message": f"成功获取{date_description}的提醒事项",
+            "date_range": {
+                "start": start_date,
+                "end": end_date,
+                "description": date_description
+            },
+            "reminders": reminders,
+            "count": len(reminders)
+        }
+    except Exception as e:
+        logger.error(f"查询提醒事项时出错: {str(e)}")
+        return {
+            "success": False,
+            "message": f"查询提醒事项时出错: {str(e)}"
+        }
 
 # 启动服务器
 if __name__ == "__main__":
