@@ -19,10 +19,10 @@ mcp = FastMCP("AppleReminder")
 # 确保工具函数正确注册
 logger.info("开始注册MCP工具函数...")
 
-# 添加超时控制函数
-def run_with_timeout(func, args=(), kwargs={}, timeout_seconds=30):
+# 使用超时控制函数
+def run_with_timeout(func, args=(), kwargs={}, timeout_seconds=10):
     """
-    使用超时控制运行函数
+    使用超时控制运行函数，默认超时时间减少到10秒
     """
     import threading
     import time
@@ -124,56 +124,52 @@ def create_reminder(title: str, notes: str = "", date: str = "", time: str = "")
 def create_reminder_applescript(title, notes, date, time):
     """
     创建用于添加提醒事项的 AppleScript 脚本
+    优化版本：直接使用ISO日期格式，减少日期时间处理步骤
     """
+    # 转义标题和备注中的引号
+    title = escape_quotes(title)
+    notes = escape_quotes(notes)
+    
     # 基本脚本 - 创建提醒事项
     script = f'''
     tell application "Reminders"
-        set newReminder to make new reminder with properties {{name:"{escape_quotes(title)}"}}
-    '''
+        set newReminder to make new reminder with properties {{name:"{ title }"}}
+        set body of newReminder to "{ notes }"'''
     
-    # 添加备注（如果提供）
-    if notes:
-        script += f'\n        set body of newReminder to "{escape_quotes(notes)}"'
-    
-    # 添加提醒日期和时间（如果提供）
+    # 如果提供了日期，则添加日期设置
     if date:
         try:
-            # 解析日期
-            date_obj = datetime.strptime(date, "%Y-%m-%d")
+            # 解析日期字符串 (格式: YYYY-MM-DD)
+            year, month, day = map(int, date.split('-'))
             
-            # 设置日期的 AppleScript
-            script += f'''
-            -- 设置提醒日期
-            set dueDate to current date
-            set year of dueDate to {date_obj.year}
-            set month of dueDate to {date_obj.month}
-            set day of dueDate to {date_obj.day}
-            '''
+            # 构建日期时间字符串
+            date_time_str = f"{year}-{month:02d}-{day:02d}"
             
-            # 如果还提供了时间，则设置时间
+            # 如果提供了时间，则添加时间
             if time:
                 try:
-                    # 解析时间
-                    time_obj = datetime.strptime(time, "%H:%M:%S")
-                    
-                    # 设置时间的 AppleScript
-                    script += f'''
-            -- 设置提醒时间
-            set hours of dueDate to {time_obj.hour}
-            set minutes of dueDate to {time_obj.minute}
-            set seconds of dueDate to {time_obj.second}
-            '''
-                except ValueError:
-                    logger.warning(f"无效的时间格式: {time}，将只使用日期")
+                    # 解析时间字符串 (格式: HH:MM:SS 或 HH:MM)
+                    time_parts = time.split(':')
+                    hour = int(time_parts[0])
+                    minute = int(time_parts[1])
+                    second = int(time_parts[2]) if len(time_parts) > 2 else 0
+                    date_time_str += f" {hour:02d}:{minute:02d}:{second:02d}"
+                except Exception as e:
+                    logger.warning(f"解析时间时出错: {str(e)}，将使用默认时间 00:00:00")
+                    date_time_str += " 00:00:00"
+            else:
+                # 没有时间，默认为当天开始
+                date_time_str += " 00:00:00"
             
-            # 设置提醒日期时间
-            script += '''
-            set due date of newReminder to dueDate
-            '''
-        except ValueError:
-            logger.warning(f"无效的日期格式: {date}，将不设置提醒日期")
+            # 使用更简洁的方式设置日期时间
+            script += f'''
+            -- 设置提醒日期时间
+            set dueDate to date "{date_time_str}"
+            set due date of newReminder to dueDate'''
+        except Exception as e:
+            logger.warning(f"解析日期时出错: {str(e)}，将不设置提醒日期")
     
-    # 完成脚本 - 保存提醒事项并返回 ID
+    # 完成脚本
     script += '''
         save
         return id of newReminder as string
