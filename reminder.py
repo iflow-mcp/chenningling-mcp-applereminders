@@ -8,7 +8,7 @@ import re
 
 # 配置日志
 logging.basicConfig(
-    level=logging.INFO,
+    level=logging.DEBUG,  # 从INFO改为DEBUG以获取更详细信息
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger('reminder_mcp')
@@ -16,7 +16,44 @@ logger = logging.getLogger('reminder_mcp')
 # 创建 MCP 服务器
 mcp = FastMCP("AppleReminder")
 
-@mcp.tool()
+# 确保工具函数正确注册
+logger.info("开始注册MCP工具函数...")
+
+# 添加超时控制函数
+def run_with_timeout(func, args=(), kwargs={}, timeout_seconds=30):
+    """
+    使用超时控制运行函数
+    """
+    import threading
+    import time
+    
+    result = [None]
+    exception = [None]
+    completed = [False]
+    
+    def worker():
+        try:
+            result[0] = func(*args, **kwargs)
+            completed[0] = True
+        except Exception as e:
+            exception[0] = e
+    
+    thread = threading.Thread(target=worker)
+    thread.daemon = True  # 设置为守护线程，主线程结束时会自动结束
+    thread.start()
+    
+    # 等待指定时间
+    thread.join(timeout_seconds)
+    
+    if completed[0]:
+        return result[0]
+    elif exception[0]:
+        raise exception[0]
+    else:
+        raise TimeoutError(f"函数执行超过 {timeout_seconds} 秒超时")
+
+# 使用显式工具注册方式
+@mcp.tool(name="create_reminder")
 def create_reminder(title: str, notes: str = "", date: str = "", time: str = "") -> dict:
     """
     创建苹果提醒事项
@@ -282,28 +319,32 @@ def create_get_reminders_applescript(start_date, end_date):
     start_date_str = start_date_obj.strftime("%Y-%m-%d")
     end_date_str = end_date_obj.strftime("%Y-%m-%d")
     
+    # 优化的AppleScript - 直接查询指定日期范围内的提醒事项
     script = f'''
     tell application "Reminders"
-        -- 设置开始日期
+        -- 设置日期范围
         set theStartDate to date "{start_date_str} 00:00:00"
-        -- 设置结束日期
         set theEndDate to date "{end_date_str} 23:59:59"
-        -- 初始化结果列表
-        set reminderList to {{}}  -- 在f-string中需要双花括号来转义
         
-        -- 获取所有提醒事项并筛选
-        set allReminders to every reminder
-        repeat with aReminder in allReminders
-            set reminderDueDate to due date of aReminder
-            if reminderDueDate is not missing value then
-                if reminderDueDate is greater than or equal to theStartDate and reminderDueDate is less than or equal to theEndDate then
+        -- 初始化结果列表
+        set reminderList to {{}}
+        
+        -- 使用更高效的方式获取提醒事项
+        tell default account
+            set allLists to every list
+            repeat with aList in allLists
+                set theReminders to (reminders in aList whose due date is greater than or equal to theStartDate and due date is less than or equal to theEndDate)
+                repeat with aReminder in theReminders
                     set reminderName to name of aReminder
-                    set reminderBody to body of aReminder
-                    if reminderBody is missing value then
-                        set reminderBody to ""
+                    
+                    -- 获取备注
+                    set reminderBody to ""
+                    if body of aReminder is not missing value then
+                        set reminderBody to body of aReminder
                     end if
                     
-                    -- 格式化日期时间
+                    -- 获取日期时间
+                    set reminderDueDate to due date of aReminder
                     set reminderYear to year of reminderDueDate as integer
                     set reminderMonth to month of reminderDueDate as integer
                     set reminderDay to day of reminderDueDate as integer
@@ -315,9 +356,9 @@ def create_get_reminders_applescript(start_date, end_date):
                     
                     set reminderInfo to reminderName & "|||" & reminderBody & "|||" & reminderDateStr & "|||" & reminderTimeStr
                     set end of reminderList to reminderInfo
-                end if
-            end if
-        end repeat
+                end repeat
+            end repeat
+        end tell
         
         return reminderList
     end tell
@@ -376,7 +417,7 @@ def parse_reminders_result(result):
     
     return reminders
 
-@mcp.tool()
+@mcp.tool(name="get_reminders")
 def get_reminders(date_range: str = "今天") -> dict:
     """
     查询指定日期范围内的提醒事项
@@ -403,10 +444,14 @@ def get_reminders(date_range: str = "今天") -> dict:
         logger.info(script)
         logger.info("-----------------------------")
         
-        # 执行 AppleScript
-        logger.info("正在执行 AppleScript...")
-        result = run_applescript(script)
-        logger.info(f"AppleScript 执行结果: '{result.strip()}'")
+        # 使用超时控制执行 AppleScript (最多等待15秒)
+        logger.info("正在执行 AppleScript (带超时控制)...")
+        try:
+            result = run_with_timeout(run_applescript, args=(script,), timeout_seconds=15)
+            logger.info(f"AppleScript 执行结果: '{result.strip()}'")
+        except TimeoutError:
+            logger.warning("AppleScript 执行超时，返回空结果")
+            result = ""  # 超时返回空结果
         
         # 解析结果
         reminders = parse_reminders_result(result)
@@ -435,7 +480,9 @@ def get_reminders(date_range: str = "今天") -> dict:
             "count": len(reminders)
         }
     except Exception as e:
+        import traceback
         logger.error(f"查询提醒事项时出错: {str(e)}")
+        logger.error(f"错误详情: {traceback.format_exc()}")
         return {
             "success": False,
             "message": f"查询提醒事项时出错: {str(e)}"
@@ -443,4 +490,19 @@ def get_reminders(date_range: str = "今天") -> dict:
 
 # 启动服务器
 if __name__ == "__main__":
+    # 打印注册的工具列表
+    logger.info("已注册的MCP工具:")
+    # 检查工具注册情况
+    tools = [attr for attr in dir(mcp) if not attr.startswith("_")]
+    for tool_name in tools:
+        logger.info(f" - {tool_name}")
+    
+    # 特别检查工具函数
+    logger.info("检查工具函数注册情况:")
+    if hasattr(mcp, "_tools") and mcp._tools:
+        for tool_name in mcp._tools:
+            logger.info(f" - 工具: {tool_name}")
+    else:
+        logger.info(" - 没有找到已注册的工具函数")
+    
     mcp.run(transport="stdio")

@@ -105,7 +105,20 @@ async def pipe_websocket_to_process(websocket, process):
         while True:
             # Read message from WebSocket
             message = await websocket.recv()
-            logger.debug(f"<< {message[:120]}...")
+            
+            # 增强日志记录，显示更多消息内容
+            logger.info(f"从WebSocket接收到消息: {message[:500]}...")
+            
+            # 尝试解析JSON以更好地显示请求内容
+            try:
+                import json
+                msg_json = json.loads(message)
+                if 'method' in msg_json and msg_json['method'] == 'tool':
+                    tool_name = msg_json.get('params', {}).get('name', '未知工具')
+                    logger.info(f"检测到工具调用请求: {tool_name}")
+                    logger.info(f"工具参数: {json.dumps(msg_json.get('params', {}).get('parameters', {}), ensure_ascii=False)}")
+            except Exception as e:
+                logger.debug(f"无法解析JSON消息: {e}")
             
             # Write to process stdin (in text mode)
             if isinstance(message, bytes):
@@ -132,9 +145,23 @@ async def pipe_process_to_websocket(process, websocket):
             if not data:  # If no data, the process may have ended
                 logger.info("Process has ended output")
                 break
+            
+            # 增强日志记录，显示更多响应内容
+            logger.debug(f"进程响应: {data[:200]}...")
+            
+            # 尝试解析JSON以更好地显示响应内容
+            try:
+                import json
+                data_json = json.loads(data)
+                if 'result' in data_json and isinstance(data_json['result'], dict):
+                    success = data_json['result'].get('success', None)
+                    if success is not None:  # 这可能是工具调用的响应
+                        logger.info(f"工具调用响应: 成功={success}, 消息={data_json['result'].get('message', '无消息')}")
+            except Exception as e:
+                # 解析失败不是错误，只是不是我们期望的格式
+                pass
                 
             # Send data to WebSocket
-            logger.debug(f">> {data[:120]}...")
             # In text mode, data is already a string, no need to decode
             await websocket.send(data)
     except Exception as e:
