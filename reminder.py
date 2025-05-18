@@ -35,19 +35,35 @@ def create_reminder(title: str, notes: str = "", date: str = "", time: str = "")
         # 构建 AppleScript 命令
         script = create_reminder_applescript(title, notes, date, time)
         
-        # 执行 AppleScript
-        result = run_applescript(script)
+        # 输出完整脚本以便调试
+        logger.info("生成的 AppleScript:")
+        logger.info("-----------------------------")
+        logger.info(script)
+        logger.info("-----------------------------")
         
-        # 解析结果
-        if "reminder id" in result.lower():
-            # 从结果中提取提醒事项 ID
+        # 执行 AppleScript
+        logger.info("正在执行 AppleScript...")
+        result = run_applescript(script)
+        logger.info(f"AppleScript 执行结果: '{result.strip()}'")
+        
+        # 更宽松的成功判断条件
+        if result.strip() and not result.lower().startswith("error"):
+            # 如果有返回值且不是错误消息，则认为成功
             reminder_id = result.strip()
+            logger.info(f"提醒事项创建成功，ID: {reminder_id}")
             return {
                 "success": True,
                 "message": "提醒事项创建成功",
-                "reminder_id": reminder_id
+                "reminder_id": reminder_id,
+                "details": {
+                    "title": title,
+                    "notes": notes,
+                    "date": date,
+                    "time": time
+                }
             }
         else:
+            logger.error(f"创建提醒事项失败: {result}")
             return {
                 "success": False,
                 "message": f"创建提醒事项失败: {result}"
@@ -79,30 +95,34 @@ def create_reminder_applescript(title, notes, date, time):
             # 解析日期
             date_obj = datetime.strptime(date, "%Y-%m-%d")
             
-            # 如果还提供了时间，则添加时间
+            # 设置日期的 AppleScript
+            script += f'''
+            -- 设置提醒日期
+            set dueDate to current date
+            set year of dueDate to {date_obj.year}
+            set month of dueDate to {date_obj.month}
+            set day of dueDate to {date_obj.day}
+            '''
+            
+            # 如果还提供了时间，则设置时间
             if time:
                 try:
                     # 解析时间
                     time_obj = datetime.strptime(time, "%H:%M:%S")
-                    # 合并日期和时间
-                    date_obj = date_obj.replace(
-                        hour=time_obj.hour,
-                        minute=time_obj.minute,
-                        second=time_obj.second
-                    )
+                    
+                    # 设置时间的 AppleScript
+                    script += f'''
+            -- 设置提醒时间
+            set hours of dueDate to {time_obj.hour}
+            set minutes of dueDate to {time_obj.minute}
+            set seconds of dueDate to {time_obj.second}
+            '''
                 except ValueError:
                     logger.warning(f"无效的时间格式: {time}，将只使用日期")
             
-            # 格式化为 AppleScript 日期格式
-            apple_date = date_obj.strftime("%Y-%m-%d %H:%M:%S")
-            script += f'''
-            set remind date of newReminder to (current date) - (time of (current date)) + ¬
-                ((year of (date "{apple_date}")) * 31536000) + ¬
-                ((month of (date "{apple_date}") - 1) * 2592000) + ¬
-                ((day of (date "{apple_date}") - 1) * 86400) + ¬
-                ((hours of (time of (date "{apple_date}"))) * 3600) + ¬
-                ((minutes of (time of (date "{apple_date}"))) * 60) + ¬
-                (seconds of (time of (date "{apple_date}")))
+            # 设置提醒日期时间
+            script += '''
+            set due date of newReminder to dueDate
             '''
         except ValueError:
             logger.warning(f"无效的日期格式: {date}，将不设置提醒日期")
