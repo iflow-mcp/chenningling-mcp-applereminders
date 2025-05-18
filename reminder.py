@@ -52,8 +52,7 @@ def run_with_timeout(func, args=(), kwargs={}, timeout_seconds=30):
     else:
         raise TimeoutError(f"函数执行超过 {timeout_seconds} 秒超时")
 
-# 使用显式工具注册方式
-@mcp.tool(name="create_reminder")
+# 定义创建提醒事项函数
 def create_reminder(title: str, notes: str = "", date: str = "", time: str = "") -> dict:
     """
     创建苹果提醒事项
@@ -79,10 +78,17 @@ def create_reminder(title: str, notes: str = "", date: str = "", time: str = "")
         logger.info(script)
         logger.info("-----------------------------")
         
-        # 执行 AppleScript
-        logger.info("正在执行 AppleScript...")
-        result = run_applescript(script)
-        logger.info(f"AppleScript 执行结果: '{result.strip()}'")
+        # 使用超时控制执行 AppleScript (最多等待15秒)
+        logger.info("正在执行 AppleScript (带超时控制)...")
+        try:
+            result = run_with_timeout(run_applescript, args=(script,), timeout_seconds=15)
+            logger.info(f"AppleScript 执行结果: '{result.strip()}'")
+        except TimeoutError:
+            logger.warning("AppleScript 执行超时，返回错误")
+            return {
+                "success": False,
+                "message": "创建提醒事项超时，请稍后再试"
+            }
         
         # 更宽松的成功判断条件
         if result.strip() and not result.lower().startswith("error"):
@@ -107,7 +113,9 @@ def create_reminder(title: str, notes: str = "", date: str = "", time: str = "")
                 "message": f"创建提醒事项失败: {result}"
             }
     except Exception as e:
+        import traceback
         logger.error(f"创建提醒事项时出错: {str(e)}")
+        logger.error(f"错误详情: {traceback.format_exc()}")
         return {
             "success": False,
             "message": f"创建提醒事项时出错: {str(e)}"
@@ -417,7 +425,6 @@ def parse_reminders_result(result):
     
     return reminders
 
-@mcp.tool(name="get_reminders")
 def get_reminders(date_range: str = "今天") -> dict:
     """
     查询指定日期范围内的提醒事项
@@ -488,6 +495,60 @@ def get_reminders(date_range: str = "今天") -> dict:
             "message": f"查询提醒事项时出错: {str(e)}"
         }
 
+# 手动注册工具函数
+def register_tools():
+    """手动注册工具函数到MCP服务器"""
+    logger.info("手动注册工具函数...")
+    
+    # 确保工具函数被正确注册
+    try:
+        # 检查FastMCP实例的工具管理器
+        if hasattr(mcp, '_tool_manager'):
+            tool_manager = mcp._tool_manager
+            logger.info(f"工具管理器方法: {dir(tool_manager)}")
+        
+        # 尝试多种注册方式
+        
+        # 方式1: 使用tool装饰器函数直接调用
+        logger.info("方式1: 使用tool装饰器函数直接调用")
+        create_reminder_tool = mcp.tool(name="create_reminder")(create_reminder)
+        get_reminders_tool = mcp.tool(name="get_reminders")(get_reminders)
+        logger.info(f"create_reminder_tool: {create_reminder_tool}")
+        logger.info(f"get_reminders_tool: {get_reminders_tool}")
+        
+        # 方式2: 如果有register_tool方法，尝试使用它
+        if hasattr(mcp, 'register_tool'):
+            logger.info("方式2: 使用register_tool方法")
+            mcp.register_tool("create_reminder", create_reminder)
+            mcp.register_tool("get_reminders", get_reminders)
+        
+        # 方式3: 如果工具管理器有register_tool方法，直接使用
+        if hasattr(mcp, '_tool_manager') and hasattr(mcp._tool_manager, 'register_tool'):
+            logger.info("方式3: 使用工具管理器的register_tool方法")
+            mcp._tool_manager.register_tool(
+                name="create_reminder",
+                fn=create_reminder,
+                description="创建苹果提醒事项"
+            )
+            mcp._tool_manager.register_tool(
+                name="get_reminders",
+                fn=get_reminders,
+                description="查询指定日期范围内的提醒事项"
+            )
+        
+        # 方式4: 尝试直接设置工具字典
+        if hasattr(mcp._tool_manager, 'tools') and isinstance(mcp._tool_manager.tools, dict):
+            logger.info("方式4: 直接设置工具字典")
+            mcp._tool_manager.tools['create_reminder'] = create_reminder
+            mcp._tool_manager.tools['get_reminders'] = get_reminders
+        
+        logger.info("工具注册完成")
+            
+    except Exception as e:
+        import traceback
+        logger.error(f"注册工具函数时出错: {str(e)}")
+        logger.error(f"错误详情: {traceback.format_exc()}")
+
 # 启动服务器
 if __name__ == "__main__":
     # 打印注册的工具列表
@@ -497,12 +558,48 @@ if __name__ == "__main__":
     for tool_name in tools:
         logger.info(f" - {tool_name}")
     
-    # 特别检查工具函数
+    # 手动注册工具函数
+    register_tools()
+    
+    # 检查工具函数注册情况:
     logger.info("检查工具函数注册情况:")
-    if hasattr(mcp, "_tools") and mcp._tools:
-        for tool_name in mcp._tools:
-            logger.info(f" - 工具: {tool_name}")
+    
+    # 检查工具管理器
+    if hasattr(mcp, '_tool_manager'):
+        tool_manager = mcp._tool_manager
+        logger.info(f"找到工具管理器: {tool_manager}")
+        logger.info(f"工具管理器属性: {dir(tool_manager)}")
+        
+        # 尝试获取已注册的工具
+        if hasattr(tool_manager, 'tools'):
+            logger.info(f"工具容器类型: {type(tool_manager.tools)}")
+            if isinstance(tool_manager.tools, dict) and tool_manager.tools:
+                logger.info("已注册的工具:")
+                for tool_name, tool_func in tool_manager.tools.items():
+                    logger.info(f" - 工具: {tool_name}, 函数: {tool_func}")
+            elif isinstance(tool_manager.tools, list) and tool_manager.tools:
+                logger.info("已注册的工具(列表):")
+                for tool in tool_manager.tools:
+                    logger.info(f" - 工具: {tool}")
+            else:
+                logger.info(f"工具容器为空或不是预期类型: {tool_manager.tools}")
+        else:
+            logger.info("工具管理器没有tools属性")
+            
+        # 检查其他可能的工具容器
+        for attr_name in dir(tool_manager):
+            if 'tool' in attr_name.lower() and not attr_name.startswith('_'):
+                attr_value = getattr(tool_manager, attr_name)
+                logger.info(f"工具管理器属性: {attr_name}, 类型: {type(attr_value)}")
+                if isinstance(attr_value, (dict, list)) and attr_value:
+                    logger.info(f"内容: {attr_value}")
     else:
-        logger.info(" - 没有找到已注册的工具函数")
+        logger.info("没有找到工具管理器")
+    
+    # 检查FastMCP实例的__dict__属性
+    logger.info("检查FastMCP实例的所有属性:")
+    for attr_name, attr_value in mcp.__dict__.items():
+        if 'tool' in attr_name.lower():
+            logger.info(f" - 属性: {attr_name}, 类型: {type(attr_value)}")
     
     mcp.run(transport="stdio")
