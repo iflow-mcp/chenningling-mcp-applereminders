@@ -315,54 +315,57 @@ def create_get_reminders_applescript(start_date, end_date):
     返回:
         AppleScript 脚本字符串
     """
-    # 解析日期字符串
-    start_date_obj = datetime.strptime(start_date, "%Y-%m-%d")
-    end_date_obj = datetime.strptime(end_date, "%Y-%m-%d")
+    # 添加时间信息到日期字符串
+    start_date_time = f"{start_date} 00:00:00"
+    end_date_time = f"{end_date} 23:59:59"
     
-    # 格式化为 AppleScript 可读的日期格式
-    start_date_str = start_date_obj.strftime("%Y-%m-%d")
-    end_date_str = end_date_obj.strftime("%Y-%m-%d")
-    
-    # 优化的AppleScript - 直接查询指定日期范围内的提醒事项
+    # 优化版本，简化查询逻辑，减少循环嵌套层数
     script = f'''
     tell application "Reminders"
         -- 设置日期范围
-        set theStartDate to date "{start_date_str} 00:00:00"
-        set theEndDate to date "{end_date_str} 23:59:59"
+        set theStartDate to date "{start_date_time}"
+        set theEndDate to date "{end_date_time}"
         
         -- 初始化结果列表
         set reminderList to {{}}
         
-        -- 使用更高效的方式获取提醒事项
-        tell default account
-            set allLists to every list
-            repeat with aList in allLists
-                set theReminders to (reminders in aList whose due date is greater than or equal to theStartDate and due date is less than or equal to theEndDate)
-                repeat with aReminder in theReminders
-                    set reminderName to name of aReminder
-                    
-                    -- 获取备注
-                    set reminderBody to ""
-                    if body of aReminder is not missing value then
-                        set reminderBody to body of aReminder
-                    end if
-                    
-                    -- 获取日期时间
-                    set reminderDueDate to due date of aReminder
-                    set reminderYear to year of reminderDueDate as integer
-                    set reminderMonth to month of reminderDueDate as integer
-                    set reminderDay to day of reminderDueDate as integer
-                    set reminderHour to hours of reminderDueDate as integer
-                    set reminderMinute to minutes of reminderDueDate as integer
-                    
-                    set reminderDateStr to reminderYear & "-" & reminderMonth & "-" & reminderDay
-                    set reminderTimeStr to reminderHour & ":" & reminderMinute
-                    
-                    set reminderInfo to reminderName & "|||" & reminderBody & "|||" & reminderDateStr & "|||" & reminderTimeStr
-                    set end of reminderList to reminderInfo
+        -- 直接获取所有提醒事项，减少嵌套循环
+        set allReminders to {{}}
+        
+        -- 尝试使用更高效的查询方式
+        try
+            -- 直接获取所有提醒事项
+            set allReminders to (reminders whose due date is greater than or equal to theStartDate and due date is less than or equal to theEndDate)
+        on error
+            -- 如果上面的方法失败，则使用备用方法
+            tell default account
+                set allLists to every list
+                repeat with aList in allLists
+                    set theReminders to (reminders in aList whose due date is greater than or equal to theStartDate and due date is less than or equal to theEndDate)
+                    set allReminders to allReminders & theReminders
                 end repeat
-            end repeat
-        end tell
+            end tell
+        end try
+        
+        -- 处理所有找到的提醒事项
+        repeat with aReminder in allReminders
+            set reminderName to name of aReminder
+            
+            -- 获取备注
+            set reminderBody to ""
+            if body of aReminder is not missing value then
+                set reminderBody to body of aReminder
+            end if
+            
+            -- 获取日期时间，使用更简洁的方式
+            set reminderDueDate to due date of aReminder
+            set reminderDateStr to (year of reminderDueDate as text) & "-" & (month of reminderDueDate as text) & "-" & (day of reminderDueDate as text)
+            set reminderTimeStr to (hours of reminderDueDate as text) & ":" & (minutes of reminderDueDate as text)
+            
+            -- 组装提醒信息
+            set reminderInfo to reminderName & "|||" & reminderBody & "|||" & reminderDateStr & "|||" & reminderTimeStr
+            set end of reminderList to reminderInfo
+        end repeat
         
         return reminderList
     end tell
@@ -438,42 +441,41 @@ def get_reminders(date_range: str = "今天") -> dict:
         start_date, end_date = parse_date_range(date_range)
         logger.info(f"解析后的日期范围: {start_date} 到 {end_date}")
         
-        # 构建 AppleScript 命令
+        # 构建 AppleScript 脚本
         script = create_get_reminders_applescript(start_date, end_date)
         
-        # 输出脚本以便调试
+        # 输出完整脚本以便调试
         logger.info("生成的 AppleScript:")
         logger.info("-----------------------------")
         logger.info(script)
         logger.info("-----------------------------")
         
-        # 使用超时控制执行 AppleScript (最多等待15秒)
+        # 使用超时控制执行 AppleScript (减少超时时间到 8 秒)
         logger.info("正在执行 AppleScript (带超时控制)...")
         try:
-            result = run_with_timeout(run_applescript, args=(script,), timeout_seconds=15)
-            logger.info(f"AppleScript 执行结果: '{result.strip()}'")
+            result = run_with_timeout(run_applescript, args=(script,), timeout_seconds=8)
+            # 解析结果
+            reminders = parse_reminders_result(result)
+            logger.info(f"找到 {len(reminders)} 个提醒事项")
+            
+            if len(reminders) == 0:
+                logger.info("没有找到提醒事项")
+            
+            success = True
+            message = f"成功获取{date_range}的提醒事项"
         except TimeoutError:
             logger.warning("AppleScript 执行超时，返回空结果")
-            result = ""  # 超时返回空结果
-        
-        # 解析结果
-        reminders = parse_reminders_result(result)
-        logger.info(f"找到 {len(reminders)} 个提醒事项")
-        
-        # 输出提醒事项详情便于调试
-        if reminders:
-            logger.info("提醒事项详情:")
-            for i, reminder in enumerate(reminders):
-                logger.info(f"  {i+1}. 标题: {reminder['title']}, 日期: {reminder['date']} {reminder['time']}")
-        else:
-            logger.info("没有找到提醒事项")
+            # 超时时返回部分成功的信息
+            reminders = []
+            success = False
+            message = f"查询{date_range}提醒事项超时，请稍后再试或缩小日期范围"
         
         # 格式化日期范围描述
         date_description = date_range
         
         return {
-            "success": True,
-            "message": f"成功获取{date_description}的提醒事项",
+            "success": success,
+            "message": message,
             "date_range": {
                 "start": start_date,
                 "end": end_date,
