@@ -1,6 +1,6 @@
 # 苹果提醒事项 MCP 工具使用说明
 
-这个工具基于小智AI的MCP功能进行开发，(开发示例文档见：[mcp-calculator](https://github.com/78/mcp-calculator))允许通过 MCP 协议创建和查询苹果提醒事项，可以设置提醒内容（标题和备注）以及提醒日期时间。
+这个工具基于小智AI的MCP功能进行开发(开发示例文档见：[mcp-calculator](https://github.com/78/mcp-calculator))，允许通过 MCP 协议创建和查询苹果提醒事项，可以设置提醒内容（标题和备注）以及提醒日期时间。
 
 ## 功能特点
 
